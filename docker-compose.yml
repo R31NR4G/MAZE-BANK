@@ -1,0 +1,153 @@
+name: maze-bank
+
+x-service-env: &service-env
+  SECRET_KEY: ${SECRET_KEY:-maze-bank-super-secret-change-me}
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:-maze-internal-token-change-me}
+  NATS_URL: nats://nats:4222
+
+x-db-healthcheck: &db-healthcheck
+  interval: 5s
+  timeout: 3s
+  retries: 12
+  start_period: 10s
+
+services:
+  # ---------- Broker de messages (NATS) ----------
+  nats:
+    image: nats:2.10-alpine
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "4222:4222"
+    networks: [maze]
+
+  # ---------- Bases de donnees ----------
+  auth-db:
+    image: postgres:16
+    environment: { POSTGRES_USER: maze, POSTGRES_PASSWORD: maze, POSTGRES_DB: authdb }
+    volumes: [auth-data:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U maze -d authdb"], <<: *db-healthcheck }
+    networks: [maze]
+
+  account-db:
+    image: postgres:16
+    environment: { POSTGRES_USER: maze, POSTGRES_PASSWORD: maze, POSTGRES_DB: accountdb }
+    volumes: [account-data:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U maze -d accountdb"], <<: *db-healthcheck }
+    networks: [maze]
+
+  operation-db:
+    image: postgres:16
+    environment: { POSTGRES_USER: maze, POSTGRES_PASSWORD: maze, POSTGRES_DB: operationdb }
+    volumes: [operation-data:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U maze -d operationdb"], <<: *db-healthcheck }
+    networks: [maze]
+
+  validation-db:
+    image: postgres:16
+    environment: { POSTGRES_USER: maze, POSTGRES_PASSWORD: maze, POSTGRES_DB: validationdb }
+    volumes: [validation-data:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U maze -d validationdb"], <<: *db-healthcheck }
+    networks: [maze]
+
+  log-db:
+    image: postgres:16
+    environment: { POSTGRES_USER: maze, POSTGRES_PASSWORD: maze, POSTGRES_DB: logdb }
+    volumes: [log-data:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U maze -d logdb"], <<: *db-healthcheck }
+    networks: [maze]
+
+  # ---------- Micro-services (chacun sur son propre port) ----------
+  auth-service:
+    build: ./auth-service
+    environment:
+      <<: *service-env
+      SERVICE_NAME: auth-service
+      DATABASE_URL: postgresql+psycopg2://maze:maze@auth-db:5432/authdb
+    ports:
+      - "8001:8000"          # http://localhost:8001  (doc Swagger : /docs)
+    depends_on:
+      auth-db: { condition: service_healthy }
+      nats: { condition: service_started }
+    networks: [maze]
+
+  account-service:
+    build: ./account-service
+    environment:
+      <<: *service-env
+      SERVICE_NAME: account-service
+      DATABASE_URL: postgresql+psycopg2://maze:maze@account-db:5432/accountdb
+    ports:
+      - "8002:8000"          # http://localhost:8002
+    depends_on:
+      account-db: { condition: service_healthy }
+      nats: { condition: service_started }
+    networks: [maze]
+
+  operation-service:
+    build: ./operation-service
+    environment:
+      <<: *service-env
+      SERVICE_NAME: operation-service
+      DATABASE_URL: postgresql+psycopg2://maze:maze@operation-db:5432/operationdb
+      ACCOUNT_SERVICE_URL: http://account-service:8000
+    ports:
+      - "8003:8000"          # http://localhost:8003
+    depends_on:
+      operation-db: { condition: service_healthy }
+      nats: { condition: service_started }
+      account-service: { condition: service_started }
+    networks: [maze]
+
+  validation-service:
+    build: ./validation-service
+    environment:
+      <<: *service-env
+      SERVICE_NAME: validation-service
+      DATABASE_URL: postgresql+psycopg2://maze:maze@validation-db:5432/validationdb
+      ACCOUNT_SERVICE_URL: http://account-service:8000
+      OPERATION_SERVICE_URL: http://operation-service:8000
+    ports:
+      - "8004:8000"          # http://localhost:8004
+    depends_on:
+      validation-db: { condition: service_healthy }
+      nats: { condition: service_started }
+      account-service: { condition: service_started }
+      operation-service: { condition: service_started }
+    networks: [maze]
+
+  log-service:
+    build: ./log-service
+    environment:
+      <<: *service-env
+      SERVICE_NAME: log-service
+      DATABASE_URL: postgresql+psycopg2://maze:maze@log-db:5432/logdb
+    ports:
+      - "8005:8000"          # http://localhost:8005
+    depends_on:
+      log-db: { condition: service_healthy }
+      nats: { condition: service_started }
+    networks: [maze]
+
+  # ---------- Frontend (SPA React/Vite servie par nginx) ----------
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"            # http://localhost:8080  (l'application)
+    depends_on:
+      - auth-service
+      - account-service
+      - operation-service
+      - validation-service
+      - log-service
+    networks: [maze]
+
+networks:
+  maze:
+    driver: bridge
+
+volumes:
+  auth-data:
+  account-data:
+  operation-data:
+  validation-data:
+  log-data:
